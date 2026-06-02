@@ -1,0 +1,878 @@
+{% extends "base.html" %}
+{% block title %}Analytics - {{ assignment.title }} - AMS{% endblock %}
+
+{% block content %}
+{% set overall = analytics.overall|default({}, true) %}
+{% set coverage = analytics.coverage|default({}, true) %}
+{% set reliability = analytics.reliability|default({}, true) %}
+{% set confidence = reliability.confidence|default({}, true) %}
+{% set buckets = overall.buckets|default({}, true) %}
+{% set raw_signals = analytics.signals|default([], true) %}
+{% set signals = raw_signals if raw_signals is sequence and raw_signals is not mapping else [] %}
+{% set needs_attention = analytics.needs_attention|default([], true) %}
+{% set top_rules = analytics.top_failing_rules|default([], true) %}
+{% set requirements = analytics.requirement_coverage|default([], true) %}
+{% set score_composition = analytics.score_composition|default([], true) %}
+{% set interactive_graphs = analytics.interactive_graphs|default({}, true) %}
+{% set histogram_graph = interactive_graphs.mark_distribution_histogram|default({}, true) %}
+{% set reliability_graph = interactive_graphs.confidence_reliability_breakdown|default({}, true) %}
+{% set comparison_scatter_graph = interactive_graphs.static_functional_scatter_plot|default({}, true) %}
+{% set reliability_groups = reliability_graph.groups|default([], true) %}
+{% set confidence_mix_segments = (reliability_groups|selectattr('id', 'equalto', 'confidence')|map(attribute='segments')|first)|default([], true) %}
+{% if not confidence_mix_segments and reliability_groups|length > 1 %}
+{% set confidence_mix_segments = reliability_groups[1].segments|default([], true) %}
+{% endif %}
+{% set limitation_segments = reliability_graph.limitation_rows|default([], true) %}
+{% set insights = teaching_insights|default(analytics.teaching_insights|default([], true), true) %}
+{% set small_cohort = analytics.small_cohort|default({}, true) %}
+{% set small_cohort_enabled = small_cohort.enabled|default(false, true) %}
+{% set has_submissions = submitted_count > 0 %}
+{% set mean_pct = ((overall.mean|default(0, true)) * 100)|round|int if overall.mean is not none else None %}
+{% set median_pct = ((overall.median|default(0, true)) * 100)|round|int if overall.median is not none else None %}
+{% set max_pct = ((overall.max|default(0, true)) * 100)|round|int if overall.max is not none else None %}
+{% set min_pct = ((overall.min|default(0, true)) * 100)|round|int if overall.min is not none else None %}
+{% set active_in_scope = coverage.active_in_scope|default(submitted_count, true) %}
+{% set fully_evaluated = reliability.fully_evaluated_submissions|default(reliability.fully_evaluated|default(0, true), true) %}
+{% set partially_evaluated = reliability.partially_evaluated_submissions|default(reliability.partially_evaluated|default(0, true), true) %}
+{% set not_analysable = reliability.not_analysable_submissions|default(reliability.not_analysable|default(0, true), true) %}
+{% set manual_review_count = reliability.manual_review_submissions|default(reliability.manual_review|default(0, true), true) %}
+{% set limitation_incidents = reliability.limitation_incidents|default(0, true) %}
+{% set limitation_categories = reliability.limitation_categories|default(0, true) %}
+{% set high_confidence = confidence.high|default(0, true) %}
+{% set medium_confidence = confidence.medium|default(0, true) %}
+{% set low_confidence = confidence.low|default(0, true) %}
+{% if not confidence_mix_segments %}
+{% set confidence_mix_segments = [
+    {'label': 'High confidence', 'count': high_confidence, 'percent': ((high_confidence / active_in_scope) * 100) if active_in_scope else 0, 'student_ids': []},
+    {'label': 'Medium confidence', 'count': medium_confidence, 'percent': ((medium_confidence / active_in_scope) * 100) if active_in_scope else 0, 'student_ids': []},
+    {'label': 'Low confidence', 'count': low_confidence, 'percent': ((low_confidence / active_in_scope) * 100) if active_in_scope else 0, 'student_ids': []}
+] %}
+{% endif %}
+{% set default_rule_limit = small_cohort.rule_limit|default(8, true) %}
+{% set default_signal_limit = small_cohort.signal_limit|default(6, true) %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/analytics.css') }}">
+{% endblock %}
+
+<div class="analytics-shell">
+    <section id="analytics-overview" class="card analytics-hero analytics-nav-target">
+            <div>
+                <a href="{{ url_for('assignment_mgmt.assignment_detail', assignment_id=assignment.assignmentID) }}" class="page-back-link">Back to assignment</a>
+                <div class="analytics-kicker">Marker dashboard</div>
+                <h1 class="mt-md mb-sm">{{ assignment.title }}</h1>
+                <p class="text-secondary mb-0">Cohort analytics for {{ assignment.assignmentID }}.</p>
+                <div class="analytics-meta mt-md">
+                    <span class="badge badge-secondary" title="Assessment profile used for this assignment.">{{ assignment.profile|capitalize }} profile</span>
+                    {% if assignment.marks_released %}
+                    <span class="badge badge-success" title="Released grades are already visible to students.">Marks released</span>
+                    {% else %}
+                    <span class="badge badge-warning" title="Grades are currently withheld from students.">Marks withheld</span>
+                    {% endif %}
+                    <span class="badge badge-info" title="Analytics are recomputed each time this page opens.">{{ updated_label }}</span>
+                </div>
+                {% if updated_exact %}
+                <p class="analytics-helper" style="margin-top: 0.65rem; margin-bottom: 0;">Exact refresh time: {{ updated_exact }}</p> {# layout-specific, intentional #}
+                {% endif %}
+                <div class="analytics-actions mt-lg">
+                    <div class="export-dropdown" data-export-dropdown>
+                        <button type="button" class="btn btn-secondary btn-sm export-dropdown-trigger" aria-haspopup="true" aria-expanded="false">
+                            Export review queue
+                            <span class="dropdown-caret"></span>
+                        </button>
+                        <div class="export-dropdown-menu" role="menu">
+                            <a id="needs-attention-export-csv" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='needs-attention', format='csv') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon csv">CSV</span>
+                                CSV Format
+                            </a>
+                            <a id="needs-attention-export-json" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='needs-attention', format='json') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon json">JSON</span>
+                                JSON Format
+                            </a>
+                            <a id="needs-attention-export-txt" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='needs-attention', format='txt') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon txt">TXT</span>
+                                Plain Text
+                            </a>
+                            <a id="needs-attention-export-pdf" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='needs-attention', format='pdf') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon pdf">PDF</span>
+                                PDF Document
+                            </a>
+                        </div>
+                    </div>
+                    <div class="export-dropdown" data-export-dropdown>
+                        <button type="button" class="btn btn-ghost btn-sm export-dropdown-trigger" aria-haspopup="true" aria-expanded="false">
+                            Export rule summary
+                            <span class="dropdown-caret"></span>
+                        </button>
+                        <div class="export-dropdown-menu align-right" role="menu">
+                            <a id="rules-export-csv" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='rules', format='csv') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon csv">CSV</span>
+                                CSV Format
+                            </a>
+                            <a id="rules-export-json" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='rules', format='json') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon json">JSON</span>
+                                JSON Format
+                            </a>
+                            <a id="rules-export-txt" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='rules', format='txt') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon txt">TXT</span>
+                                Plain Text
+                            </a>
+                            <a id="rules-export-pdf" href="{{ url_for('assignment_mgmt.export_analytics', assignment_id=assignment.assignmentID, export_kind='rules', format='pdf') }}" class="export-dropdown-item" role="menuitem">
+                                <span class="format-icon pdf">PDF</span>
+                                PDF Document
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <aside class="analytics-hero-panel">
+                <div>
+                    <h2 class="card-title">Scope and freshness</h2>
+                </div>
+                <div class="analytics-hero-stats">
+                    <div class="analytics-hero-stat">
+                        <span class="analytics-helper" title="Latest active submissions currently included in this dashboard.">Active submissions in scope</span>
+                        <strong>{{ active_in_scope }}</strong>
+                    </div>
+                    <div class="analytics-hero-stat">
+                        <span class="analytics-helper" title="Students currently assigned to this assignment.">Assigned students</span>
+                        <strong>{{ assigned_count }}</strong>
+                    </div>
+                    <div class="analytics-hero-stat">
+                        <span class="analytics-helper" title="Assigned students covered by at least one active submission in scope.">Coverage snapshot</span>
+                        <strong>{{ coverage_percent }}%</strong>
+                    </div>
+                    <div class="analytics-hero-stat">
+                        <span class="analytics-helper" title="Submissions currently recommended for marker follow-up.">Review queue</span>
+                        <strong>{{ manual_review_count }}</strong>
+                    </div>
+                </div>
+            </aside>
+    </section>
+
+    <nav id="analytics-local-nav" class="card analytics-local-nav" aria-label="Analytics sections">
+        <div class="analytics-local-nav-scroll">
+            <div class="analytics-local-nav-group">
+                <a href="#analytics-overview" class="analytics-local-nav-link is-active" data-analytics-target="analytics-overview" aria-current="location">Overview</a>
+                {% if has_submissions %}
+                <a href="#interactive-graphs" class="analytics-local-nav-link" data-analytics-target="interactive-graphs">Interactive Graphs</a>
+                {% endif %}
+            </div>
+            {% if has_submissions %}
+            <div class="analytics-local-nav-group">
+                <a href="#needs-attention" class="analytics-local-nav-link" data-analytics-target="needs-attention">
+                    Needs Attention
+                    {% if needs_attention %}
+                    <span class="analytics-local-nav-count">{{ needs_attention|length }}</span>
+                    {% endif %}
+                </a>
+                <a href="#top-rules" class="analytics-local-nav-link" data-analytics-target="top-rules">
+                    Top Rules
+                    {% if top_rules %}
+                    <span class="analytics-local-nav-count">{{ top_rules|length }}</span>
+                    {% endif %}
+                </a>
+            </div>
+            <div class="analytics-local-nav-group">
+                <a href="#requirement-coverage" class="analytics-local-nav-link" data-analytics-target="requirement-coverage">Coverage</a>
+                <a href="#confidence-reliability" class="analytics-local-nav-link" data-analytics-target="confidence-reliability">Reliability</a>
+                <a href="#cohort-issues" class="analytics-local-nav-link" data-analytics-target="cohort-issues">
+                    Cohort Issues
+                    {% if signals %}
+                    <span class="analytics-local-nav-count">{{ signals|length }}</span>
+                    {% endif %}
+                </a>
+                <a href="#scoring-sources" class="analytics-local-nav-link" data-analytics-target="scoring-sources">Scoring Sources</a>
+            </div>
+            {% endif %}
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm analytics-local-nav-back" data-analytics-target="analytics-overview">Back to overview</button>
+    </nav>
+
+    <section class="analytics-zone analytics-zone--overview" aria-labelledby="analytics-overview-zone-label">
+        <div class="analytics-zone-intro">
+            <div>
+                <span id="analytics-overview-zone-label" class="analytics-zone-kicker">Overview</span>
+            </div>
+        </div>
+
+        {% if small_cohort_enabled %}
+        <section class="analytics-info-banner" role="status">
+            <div>
+                <strong>Small cohort mode</strong>
+                <div class="analytics-helper">{{ small_cohort.note|default('Counts should be interpreted before percentages for very small cohorts.', true) }}</div>
+            </div>
+            <span class="badge badge-secondary">{{ active_in_scope }} active submission{{ '' if active_in_scope == 1 else 's' }}</span>
+        </section>
+        {% endif %}
+
+        <section class="card">
+            <div class="analytics-section-heading">
+                <div>
+                    <h2 class="card-title">Teaching insight summary</h2>
+                </div>
+                <div class="analytics-summary-badges">
+                    <span id="teaching-summary-status" class="badge badge-secondary">{% if teaching_summary_source|default('deterministic', true) == 'llm' %}LLM-enhanced wording{% else %}Deterministic wording{% endif %}</span>
+                    {% if llm_summary_enabled and insights %}
+                    <button type="button" id="generate-teaching-summary" class="btn btn-secondary btn-sm"
+                        data-endpoint="{{ url_for('assignment_mgmt.teaching_insights_json', assignment_id=assignment.assignmentID) }}">
+                        Generate LLM summary
+                    </button>
+                    {% endif %}
+                </div>
+            </div>
+            {% if llm_summary_enabled and insights %}
+            <div id="teaching-summary-feedback" class="analytics-helper mb-md" aria-live="polite">
+                Deterministic wording is shown by default. Generate the LLM summary only when you need a refined rewrite.
+            </div>
+            {% endif %}
+            <div id="teaching-summary-headline" class="analytics-summary-headline" hidden></div>
+            {% if insights %}
+            <ol id="teaching-summary-list" class="analytics-summary-list">
+                {% for insight in insights %}
+                {% set insight_text = insight.text if insight is mapping else insight %}
+                {% set insight_priority = insight.priority if insight is mapping else 'medium' %}
+                {% set insight_title = insight.title if insight is mapping else '' %}
+                <li data-insight-type="{{ insight.insight_type if insight is mapping else 'insight_' ~ loop.index }}">
+                    <strong>{{ insight_priority|title }} priority:</strong>
+                    {% if insight_title %}
+                    <span class="analytics-summary-item-title">{{ insight_title }}:</span>
+                    {% endif %}
+                    {{ insight_text }}
+                </li>
+                {% endfor %}
+            </ol>
+            {% else %}
+            <div class="analytics-empty-inline">No assignment-wide insights are available yet.</div>
+            {% endif %}
+        </section>
+
+        <section class="analytics-kpi-strip">
+            <article class="analytics-kpi">
+                <div class="analytics-kpi-label" title="Latest active submissions counted for this assignment.">Active submissions in scope</div>
+                <strong>{{ active_in_scope }}</strong>
+                <div class="analytics-kpi-detail">{{ coverage.active_students|default(active_in_scope, true) }} assigned student{{ '' if (coverage.active_students|default(active_in_scope, true)) == 1 else 's' }} represented.</div>
+            </article>
+            <article class="analytics-kpi">
+                <div class="analytics-kpi-label" title="Assigned students covered by at least one active submission in scope.">Coverage</div>
+                <strong>{{ coverage_percent }}%</strong>
+                <div class="analytics-kpi-detail">{{ coverage.missing_assigned|default(missing_count, true) }} assigned student{{ '' if (coverage.missing_assigned|default(missing_count, true)) == 1 else 's' }} missing.</div>
+            </article>
+            <article class="analytics-kpi">
+                <div class="analytics-kpi-label" title="Submissions currently recommended for manual follow-up.">Needs review</div>
+                <strong>{{ manual_review_count }}</strong>
+                <div class="analytics-kpi-detail">{{ partially_evaluated }} partially evaluated; {{ not_analysable }} not analysable.</div>
+            </article>
+            <article class="analytics-kpi">
+                <div class="analytics-kpi-label" title="Average score across active submissions in scope.">Score snapshot</div>
+                {% if mean_pct is not none %}
+                <strong>{{ mean_pct }}%</strong>
+                <div class="analytics-kpi-detail">
+                    {% if small_cohort_enabled %}
+                    {{ overall.total|default(active_in_scope, true) }} submission{{ '' if (overall.total|default(active_in_scope, true)) == 1 else 's' }} in scope.
+                    {% else %}
+                    Median {{ median_pct|default(mean_pct, true) }}%; range {{ min_pct|default(mean_pct, true) }}% to {{ max_pct|default(mean_pct, true) }}%.
+                    {% endif %}
+                </div>
+                {% else %}
+                <strong>--</strong>
+                <div class="analytics-kpi-detail">No analysable scores are available yet.</div>
+                {% endif %}
+            </article>
+        </section>
+
+        <section id="interactive-graphs" class="card analytics-graph-card analytics-nav-target">
+            <div class="analytics-section-heading">
+                <div>
+                    <h2 class="card-title">Interactive cohort graphs</h2>
+                </div>
+            </div>
+            <div class="analytics-graph-grid">
+                <article class="analytics-graph-card analytics-graph-card--histogram">
+                    <div class="analytics-graph-header">
+                        <div>
+                            <h3>Assignment Mark Distribution Histogram</h3>
+                        </div>
+                    </div>
+                    <div class="analytics-graph-body">
+                        <div id="graph-mark-distribution" class="analytics-chart-shell analytics-chart-shell--histogram" data-graph-card="mark_distribution_histogram"></div>
+                        <div id="graph-mark-distribution-meta" class="analytics-histogram-meta"></div>
+                        {% if histogram_graph.unscored_submissions|default(0, true) %}
+                        <div class="analytics-graph-caption">{{ histogram_graph.unscored_submissions }} submission{{ '' if histogram_graph.unscored_submissions == 1 else 's' }} currently have no score and are excluded from the plotted bands.</div>
+                        {% endif %}
+                    </div>
+                </article>
+
+                <article class="analytics-graph-card">
+                    <div class="analytics-graph-header">
+                        <div>
+                            <h3>Static / Code Quality vs Behavioural / Functional Score</h3>
+                        </div>
+                    </div>
+                    <div class="analytics-graph-body">
+                        <div class="analytics-legend analytics-legend--compact">
+                            <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-success);"></span>High confidence</span> {# layout-specific, intentional #}
+                            <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-warning);"></span>Medium confidence</span> {# layout-specific, intentional #}
+                            <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-danger);"></span>Low confidence</span> {# layout-specific, intentional #}
+                            <span class="analytics-legend-item"><span class="analytics-legend-swatch analytics-legend-swatch--outlined"></span>Manual review</span>
+                        </div>
+                        <div id="graph-static-functional-scatter" class="analytics-chart-shell" data-graph-card="static_functional_scatter_plot"></div>
+                        <div id="graph-scatter-quadrant-note" class="analytics-context-note">Click a quadrant to display what that region represents.</div>
+                    </div>
+                </article>
+            </div>
+        </section>
+
+    </section>
+
+    {% if not has_submissions %}
+    <section class="analytics-zone analytics-zone--action" aria-labelledby="analytics-action-zone-label">
+        <div class="analytics-zone-intro">
+            <div>
+                <span id="analytics-action-zone-label" class="analytics-zone-kicker">Action</span>
+            </div>
+        </div>
+        <section class="card">
+            <div class="empty-state">
+                <div class="empty-state-icon"></div>
+                <p class="empty-state-title">No submissions are currently in scope for this assignment</p>
+                <p class="empty-state-text">The dashboard will populate automatically once active submissions exist for {{ assignment.assignmentID }}.</p>
+                <a href="{{ url_for('assignment_mgmt.assignment_detail', assignment_id=assignment.assignmentID) }}" class="btn btn-primary">Back to assignment</a>
+            </div>
+        </section>
+    </section>
+    {% else %}
+    <section class="analytics-zone analytics-zone--action" aria-labelledby="analytics-action-zone-label">
+        <div class="analytics-zone-intro">
+            <div>
+                <span id="analytics-action-zone-label" class="analytics-zone-kicker">Action</span>
+            </div>
+        </div>
+
+        {% if manual_review_count or low_confidence or not_analysable %}
+        <section class="analytics-priority-banner" role="status">
+            <div>
+                <strong>Priority follow-up</strong>
+                <p class="analytics-section-note" style="margin-top: 0.35rem;"> {# layout-specific, intentional #}
+                    {{ manual_review_count }} submission{{ '' if manual_review_count == 1 else 's' }} currently need manual review.
+                    {{ low_confidence }} low-confidence result{{ '' if low_confidence == 1 else 's' }} and {{ not_analysable }} not-analysable submission{{ '' if not_analysable == 1 else 's' }} are already reflected in the queue below.
+                </p>
+            </div>
+            <div class="analytics-actions">
+                <button type="button" class="btn btn-secondary btn-sm js-confidence-filter" data-confidence="low">Show low confidence</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-analytics-target="needs-attention">Open review queue</button>
+            </div>
+        </section>
+        {% endif %}
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="needs-attention" open>
+        <summary>
+            <div>
+                <h2 class="card-title">Needs Attention</h2>
+            </div>
+            <span class="badge badge-secondary"><span id="attention-visible-count">{{ needs_attention|length }}</span> flagged submission{{ '' if needs_attention|length == 1 else 's' }}</span>
+        </summary>
+        <div class="analytics-collapse-body">
+        {% if needs_attention %}
+        <div id="attention-filter-banner" class="analytics-drilldown-banner" aria-live="polite">
+            <div>
+                <strong id="attention-filter-banner-text">Filter active</strong>
+                <div class="analytics-helper">The review queue is currently narrowed by a cohort signal or rule.</div>
+            </div>
+            <button type="button" id="clear-drilldown" class="btn btn-ghost btn-sm">Clear filter</button>
+        </div>
+
+        {% set filter_toolbar_variant = 'assignment_needs_attention' %}
+        {% include "partials/_filter_toolbar.html" %}
+
+        <div id="attention-list" class="analytics-attention-list">
+            {% for row in needs_attention %}
+            {% set score_pct = ((row.overall|default(0, true)) * 100)|round|int if row.overall is not none else None %}
+            <details class="analytics-attention-card attention-row"
+                data-student="{{ row.student_id|lower }}"
+                data-score="{{ row.overall if row.overall is not none else '' }}"
+                data-score-band="{% if row.overall is none %}no_score{% elif row.overall < 0.5 %}below_50{% elif row.overall < 0.7 %}between_50_69{% else %}70_plus{% endif %}"
+                data-grade="{{ row.grade|lower }}"
+                data-grade-rank="{{ row.sort_grade|default(0, true) }}"
+                data-severity="{{ row.severity|lower }}"
+                data-confidence="{{ row.confidence|lower }}"
+                data-reason="{{ row.reason|lower }}"
+                data-flags="{{ row.flags|join('|')|lower }}"
+                data-rules="{{ row.matched_rule_ids|join('|') }}">
+                <summary>
+                    <div class="analytics-attention-summary-grid">
+                        <div>
+                            <strong>{{ row.student_id }}</strong>
+                            <span class="analytics-table-note">{{ row.submission_id }}</span>
+                        </div>
+                        <div>
+                            <strong>
+                                {% if score_pct is not none %}
+                                {{ score_pct }}%
+                                {% else %}
+                                No score
+                                {% endif %}
+                            </strong>
+                            <span class="analytics-table-note">Grade: {{ row.grade|title }}</span>
+                        </div>
+                        <div>
+                            <span class="badge {% if row.severity == 'high' %}badge-danger{% elif row.severity == 'medium' %}badge-warning{% else %}badge-secondary{% endif %}">{{ row.severity|title }} severity</span>
+                            <span class="analytics-table-note">{{ row.reason|title }}</span>
+                        </div>
+                        <div>
+                            <span class="badge {% if row.confidence == 'high' %}badge-success{% elif row.confidence == 'medium' %}badge-warning{% else %}badge-danger{% endif %}">{{ row.confidence|title }} confidence</span>
+                            <span class="analytics-table-note">{{ row.evaluation_state|replace('_', ' ')|title }}</span>
+                        </div>
+                        <div>
+                            <strong>Primary reason</strong>
+                            <span class="analytics-table-note">{{ row.reason_detail or row.review_note }}</span>
+                        </div>
+                        <div>
+                            {% if row.run_id %}
+                                {% if row.source_mode == 'batch' and row.submission_id %}
+                                <a href="{{ url_for('batch.batch_submission_view', run_id=row.run_id, submission_id=row.submission_id) }}" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();">Open report</a>
+                                {% else %}
+                                <a href="{{ url_for('runs.run_detail', run_id=row.run_id) }}" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();">Open report</a>
+                                {% endif %}
+                            {% else %}
+                            <span class="analytics-helper">Report unavailable</span>
+                            {% endif %}
+                            {% if row.manual_review_recommended %}
+                            <span class="analytics-table-note">Manual review recommended</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </summary>
+                <div class="analytics-attention-detail">
+                    <div class="analytics-evidence-stack">
+                        <div class="analytics-detail-surface">
+                            <strong>Evidence and flagged rules</strong>
+                            <p class="analytics-section-note">Rule-level evidence, excerpts, and flags behind this moderation recommendation.</p>
+                            {% if row.flags %}
+                            <div class="analytics-chip-list mb-md">
+                                {% for flag in row.flags %}
+                                <span class="analytics-chip">{{ flag }}</span>
+                                {% endfor %}
+                            </div>
+                            {% endif %}
+                            {% if row.matched_rules %}
+                            <div class="analytics-list-stack">
+                                {% for rule in row.matched_rules %}
+                                <div class="analytics-detail-surface" style="padding: 0.9rem 1rem;"> {# layout-specific, intentional #}
+                                    <div class="analytics-summary-badges jc-between">
+                                        <strong>{{ rule.label }}</strong>
+                                        <span class="badge {% if rule.status == 'FAIL' %}badge-danger{% elif rule.status == 'WARN' %}badge-warning{% else %}badge-secondary{% endif %}">{{ rule.status|title }}</span>
+                                    </div>
+                                    <span class="analytics-table-note">{{ rule.id }}</span>
+                                    {% if rule.message %}
+                                    <p class="analytics-section-note mt-055">{{ rule.message }}</p>
+                                    {% endif %}
+                                </div>
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div class="analytics-empty-inline">No rule-level evidence was captured for this flagged submission.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div class="analytics-detail-stack">
+                        <div class="analytics-detail-surface">
+                            <strong>Review note</strong>
+                            <p class="analytics-section-note mt-05">{{ row.review_note }}</p>
+                            {% if row.evidence_excerpt %}
+                            <div class="analytics-table-note">Evidence excerpt: {{ row.evidence_excerpt }}</div>
+                            {% endif %}
+                        </div>
+                        <div class="analytics-detail-surface">
+                            <strong>Confidence and limitations</strong>
+                            {% if row.limitation_details %}
+                            <ul class="analytics-detail-list">
+                                {% for item in row.limitation_details %}
+                                <li>{{ item }}</li>
+                                {% endfor %}
+                            </ul>
+                            {% else %}
+                            <div class="analytics-empty-inline">No additional limitation details were recorded for this submission.</div>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+            </details>
+            {% endfor %}
+            <div id="attention-no-results" class="analytics-empty-inline d-none">No flagged submissions match the current filters.</div>
+        </div>
+        {% else %}
+        <div class="empty-state" style="padding: var(--space-xl);"> {# layout-specific, intentional #}
+            <p class="empty-state-title">No submissions are currently queued for moderation follow-up</p>
+            <p class="empty-state-text mb-0">The current assignment cohort does not include any automatically flagged submissions.</p>
+        </div>
+        {% endif %}
+        </div>
+        </details>
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="top-rules" open>
+        <summary>
+            <div>
+                <h2 class="card-title">Top Failing Rules</h2>
+            </div>
+            <span class="badge badge-secondary">{{ top_rules|length }} rule{{ '' if top_rules|length == 1 else 's' }}</span>
+        </summary>
+        <div class="analytics-collapse-body">
+        {% if top_rules %}
+        <div class="analytics-section-tools jc-end mb-lg">
+            {% if top_rules|selectattr('default_visible', 'equalto', false)|list %}
+            <button type="button" id="toggle-rules" class="btn btn-ghost btn-sm">Show all rules</button>
+            {% endif %}
+        </div>
+        {% set filter_toolbar_variant = 'assignment_rule_summary' %}
+        {% include "partials/_filter_toolbar.html" %}
+        <div class="table-container">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th>Rule</th>
+                        <th>Impact</th>
+                        <th>Submissions affected</th>
+                        <th>Incidents</th>
+                        <th>Example students</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody id="rules-table-body">
+                    {% for rule in top_rules %}
+                    <tr class="js-rule-row {% if not rule.default_visible|default(loop.index <= default_rule_limit, true) %}analytics-hidden-row{% endif %}"
+                        data-rule-id="{{ rule.rule_id }}"
+                        data-severity="{{ rule.severity }}"
+                        data-component="{{ rule.component|lower }}"
+                        data-impact="{{ rule.impact_type|default('', true)|lower }}"
+                        data-default-visible="{{ 'true' if rule.default_visible|default(loop.index <= default_rule_limit, true) else 'false' }}">
+                        <td>
+                            <strong>{{ rule.label }}</strong>
+                            <span class="analytics-table-note">{{ rule.rule_id }}</span>
+                        </td>
+                        <td>
+                            <span class="badge {% if rule.severity == 'FAIL' %}badge-danger{% elif rule.severity == 'WARN' %}badge-warning{% else %}badge-secondary{% endif %}">{{ rule.score_impact }}</span>
+                            <span class="analytics-table-note">{{ rule.component|upper }}</span>
+                        </td>
+                        <td>
+                            <strong>{{ rule.submissions_affected|default(rule.students_affected, true) }}</strong>
+                            <span class="analytics-table-note">{{ rule.percent|round|int }}% of active submissions in scope</span>
+                        </td>
+                        <td>
+                            <strong>{{ rule.incident_count|default(rule.students_affected, true) }}</strong>
+                            <span class="analytics-table-note">{{ rule.fail_incidents|default(0, true) }} fail-level, {{ rule.warning_incidents|default(0, true) }} warning-level</span>
+                        </td>
+                        <td>
+                            {% if rule.examples %}
+                            {{ rule.examples|join(', ') }}
+                            {% else %}
+                            <span class="analytics-helper">No examples</span>
+                            {% endif %}
+                            {% if rule.messages %}
+                            <span class="analytics-table-note">{{ rule.messages|join(' | ') }}</span>
+                            {% endif %}
+                        </td>
+                        <td><button type="button" class="btn btn-ghost btn-sm js-rule-filter" data-rule="{{ rule.rule_id }}">Filter queue</button></td>
+                    </tr>
+                    {% endfor %}
+                    <tr id="rules-no-results" class="d-none">
+                        <td colspan="6" class="analytics-empty-inline">No failing rules match the current filters.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="analytics-empty-inline">No repeated rule-level failures or warnings were detected in the current assignment scope.</div>
+        {% endif %}
+        </div>
+        </details>
+    </section>
+
+    <section id="analytics-diagnostics" class="analytics-zone analytics-zone--diagnostics analytics-nav-target" aria-labelledby="analytics-diagnostics-zone-label" tabindex="-1">
+        <div class="analytics-zone-intro">
+            <div>
+                <span id="analytics-diagnostics-zone-label" class="analytics-zone-kicker">Diagnostics</span>
+            </div>
+        </div>
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="requirement-coverage">
+        <summary>
+            <div>
+                <h2 class="card-title">Requirement Coverage</h2>
+            </div>
+        </summary>
+        <div class="analytics-collapse-body">
+        <p class="analytics-compact-note">Fully met requires the full required rule set. Partial progress does not count as fully met.</p>
+        {% if requirements %}
+        <div id="requirement-focus-banner" class="analytics-requirement-focus" aria-live="polite">
+            <div>
+                <strong id="requirement-focus-text">Requirement focus active</strong>
+                <div class="analytics-helper">Requirement filter selection is active for this assignment view.</div>
+            </div>
+            <button type="button" id="clear-requirement-focus" class="btn btn-ghost btn-sm">Clear focus</button>
+        </div>
+        <div class="analytics-compare-table-wrap">
+        <table class="analytics-compare-table">
+            <thead>
+                <tr>
+                    <th>Requirement area</th>
+                    <th>Attainment mix</th>
+                    <th>Met</th>
+                    <th>Partial</th>
+                    <th>Unmet</th>
+                    <th>Not evaluable</th>
+                    <th>Fully met</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for requirement in requirements %}
+            {% set requirement_total = requirement.students_met + requirement.students_partial + requirement.students_unmet + requirement.students_not_evaluable %}
+            <tr class="analytics-requirement-row analytics-requirement-card" data-requirement-component="{{ requirement.component }}">
+                <td>
+                    <div class="analytics-compare-primary">
+                        <strong>{{ requirement.title }}</strong>
+                        <div class="analytics-table-note">{{ requirement.rule_count }} required rule{{ '' if requirement.rule_count == 1 else 's' }}</div>
+                    </div>
+                </td>
+                <td>
+                    <div class="analytics-inline-distribution" aria-label="{{ requirement.title }} attainment mix">
+                        <button type="button" class="analytics-distribution-segment analytics-distribution-segment--met js-subset-button" style="width: {{ '%.2f'|format((requirement.students_met / requirement_total * 100) if requirement_total else 0) }}%;" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Met" data-badge="{{ requirement.met_percent|round|int }}% fully met" data-students="{{ requirement.met_students|join('|') }}" title="Met: {{ requirement.students_met }}"></button> {# layout-specific, intentional #}
+                        <button type="button" class="analytics-distribution-segment analytics-distribution-segment--partial js-subset-button" style="width: {{ '%.2f'|format((requirement.students_partial / requirement_total * 100) if requirement_total else 0) }}%;" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Partial" data-badge="{{ requirement.students_partial }} partial" data-students="{{ requirement.partial_students|join('|') }}" title="Partial: {{ requirement.students_partial }}"></button> {# layout-specific, intentional #}
+                        <button type="button" class="analytics-distribution-segment analytics-distribution-segment--unmet js-subset-button" style="width: {{ '%.2f'|format((requirement.students_unmet / requirement_total * 100) if requirement_total else 0) }}%;" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Unmet" data-badge="{{ requirement.students_unmet }} unmet" data-students="{{ requirement.unmet_students|join('|') }}" title="Unmet: {{ requirement.students_unmet }}"></button> {# layout-specific, intentional #}
+                        <button type="button" class="analytics-distribution-segment analytics-distribution-segment--neutral js-subset-button" style="width: {{ '%.2f'|format((requirement.students_not_evaluable / requirement_total * 100) if requirement_total else 0) }}%;" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Not evaluable" data-badge="{{ requirement.students_not_evaluable }} not evaluable" data-students="{{ requirement.not_evaluable_students|join('|') }}" title="Not evaluable: {{ requirement.students_not_evaluable }}"></button> {# layout-specific, intentional #}
+                    </div>
+                </td>
+                <td><button type="button" class="analytics-state-button js-subset-button {% if not requirement.students_met %}is-empty{% endif %}" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Met" data-badge="{{ requirement.met_percent|round|int }}% fully met" data-students="{{ requirement.met_students|join('|') }}">{{ requirement.students_met }}</button></td>
+                <td><button type="button" class="analytics-state-button js-subset-button {% if not requirement.students_partial %}is-empty{% endif %}" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Partial" data-badge="{{ requirement.students_partial }} partial" data-students="{{ requirement.partial_students|join('|') }}">{{ requirement.students_partial }}</button></td>
+                <td><button type="button" class="analytics-state-button js-subset-button {% if not requirement.students_unmet %}is-empty{% endif %}" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Unmet" data-badge="{{ requirement.students_unmet }} unmet" data-students="{{ requirement.unmet_students|join('|') }}">{{ requirement.students_unmet }}</button></td>
+                <td><button type="button" class="analytics-state-button js-subset-button {% if not requirement.students_not_evaluable %}is-empty{% endif %}" data-component="{{ requirement.component }}" data-focus-label="{{ requirement.title }}" data-label="{{ requirement.title }} - Not evaluable" data-badge="{{ requirement.students_not_evaluable }} not evaluable" data-students="{{ requirement.not_evaluable_students|join('|') }}">{{ requirement.students_not_evaluable }}</button></td>
+                <td>
+                    <span class="badge {% if requirement.met_percent >= 70 %}badge-success{% elif requirement.met_percent >= 40 %}badge-warning{% else %}badge-danger{% endif %}">
+                        {{ requirement.met_percent|round|int }}%
+                    </span>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        </div>
+        {% else %}
+        <div class="analytics-empty-inline">Requirement-level coverage cannot be calculated yet for this assignment.</div>
+        {% endif %}
+        </div>
+        </details>
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="confidence-reliability">
+        <summary>
+            <div>
+                <h2 class="card-title">Confidence and Reliability</h2>
+            </div>
+        </summary>
+        <div class="analytics-collapse-body">
+        <div class="analytics-summary-strip">
+            <article class="analytics-summary-tile">
+                <span class="analytics-helper">Fully evaluated</span>
+                <strong>{{ fully_evaluated }}</strong>
+            </article>
+            <article class="analytics-summary-tile">
+                <span class="analytics-helper">Partially evaluated</span>
+                <strong>{{ partially_evaluated }}</strong>
+            </article>
+            <article class="analytics-summary-tile">
+                <span class="analytics-helper">Manual review recommended</span>
+                <strong>{{ manual_review_count }}</strong>
+            </article>
+            <article class="analytics-summary-tile">
+                <span class="analytics-helper">Limitation incidents</span>
+                <strong>{{ limitation_incidents }}</strong>
+            </article>
+        </div>
+        <div class="analytics-compact-split">
+            <section class="analytics-compact-panel">
+                <div>
+                    <strong>Confidence mix</strong>
+                    <div class="analytics-table-note">Confidence reflects trust in the automated interpretation, not student performance.</div>
+                </div>
+                <div class="analytics-inline-distribution analytics-inline-distribution--confidence" aria-label="Confidence mix">
+                    {% for segment in confidence_mix_segments %}
+                    {% set tone = 'high' if 'High' in segment.label else ('medium' if 'Medium' in segment.label else 'low') %}
+                    <button type="button" class="analytics-distribution-segment analytics-distribution-segment--{{ tone }} js-subset-button" style="width: {{ '%.2f'|format(segment.percent|default(0, true)) }}%;" data-label="{{ segment.label }}" data-badge="{{ segment.percent|round|int }}% of active submissions" data-students="{{ segment.student_ids|join('|') }}" title="{{ segment.label }}: {{ segment.percent|round|int }}% of active submissions" aria-label="{{ segment.label }}: {{ segment.percent|round|int }}% of active submissions"></button> {# layout-specific, intentional #}
+                    {% endfor %}
+                </div>
+                <div class="analytics-summary-badges">
+                    {% for segment in confidence_mix_segments %}
+                    {% set tone = 'high' if 'High' in segment.label else ('medium' if 'Medium' in segment.label else 'low') %}
+                    <button type="button" class="analytics-state-button js-subset-button {% if not segment.count %}is-empty{% endif %}" data-label="{{ segment.label }}" data-badge="{{ segment.percent|round|int }}% of active submissions" data-students="{{ segment.student_ids|join('|') }}">
+                        {{ segment.label }} {{ segment.count }}
+                    </button>
+                    {% endfor %}
+                </div>
+            </section>
+
+            <section class="analytics-compact-panel">
+                <div>
+                    <strong>Top limitation categories</strong>
+                    <div class="analytics-table-note">Focus on repeated runtime and browser limitations that reduce trustworthiness or require marker follow-up.</div>
+                </div>
+                <div class="analytics-diagnostic-list">
+                    {% set shown_limitations = namespace(count=0) %}
+                    {% for item in limitation_segments %}
+                    {% if item.id != 'manual_review' and item.count and shown_limitations.count < 4 %}
+                    {% set shown_limitations.count = shown_limitations.count + 1 %}
+                    <div class="analytics-diagnostic-row">
+                        <div class="analytics-diagnostic-meta">
+                            <strong>{{ item.label }}</strong>
+                            <div class="analytics-table-note">{{ item.percent|round|int }}% of active submissions</div>
+                        </div>
+                        <div class="analytics-diagnostic-value">{{ item.count }}</div>
+                        <button type="button" class="btn btn-ghost btn-sm analytics-diagnostic-action js-subset-button" data-label="{{ item.label }}" data-badge="{{ item.percent|round|int }}% of active submissions" data-students="{{ item.student_ids|join('|') }}">Inspect</button>
+                    </div>
+                    {% endif %}
+                    {% endfor %}
+                    {% if shown_limitations.count == 0 %}
+                    <div class="analytics-diagnostic-row">
+                        <div class="analytics-diagnostic-meta">
+                            <strong>No repeated limitation categories</strong>
+                            <div class="analytics-table-note">No runtime or browser limitation category is currently affecting multiple submissions.</div>
+                        </div>
+                        <div class="analytics-diagnostic-value">0</div>
+                        <div class="analytics-helper">Nothing to inspect</div>
+                    </div>
+                    {% endif %}
+                </div>
+            </section>
+        </div>
+        </div>
+        </details>
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="cohort-issues">
+        <summary>
+            <div>
+                <h2 class="card-title">Cohort Issues</h2>
+            </div>
+            <span class="badge badge-secondary">{{ signals|length }} issue categor{{ 'y' if signals|length == 1 else 'ies' }}</span>
+        </summary>
+        <div class="analytics-collapse-body">
+        {% if signals %}
+        <div class="analytics-section-tools jc-end mb-lg">
+            {% if signals|selectattr('default_visible', 'equalto', false)|list %}
+            <button type="button" id="toggle-signals" class="btn btn-ghost btn-sm">Show all issues</button>
+            {% endif %}
+        </div>
+        <div id="signals-grid" class="analytics-signals-grid">
+            {% for signal in signals %}
+            <article class="analytics-signal-card js-signal-card {% if not signal.default_visible|default(loop.index <= default_signal_limit, true) %}analytics-hidden-card{% endif %}"
+                data-default-visible="{{ 'true' if signal.default_visible|default(loop.index <= default_signal_limit, true) else 'false' }}">
+                <div class="analytics-summary-badges jc-between">
+                    <strong>{{ signal.title }}</strong>
+                    <span class="badge {% if signal.severity == 'FAIL' %}badge-danger{% elif signal.kind == 'reliability' %}badge-warning{% else %}badge-secondary{% endif %}">
+                        {{ signal.students_affected }} submission{{ '' if signal.students_affected == 1 else 's' }} affected
+                    </span>
+                </div>
+                <p class="analytics-section-note">{{ signal.description }}</p>
+                <div class="analytics-summary-badges">
+                    <span class="analytics-chip">{{ signal.incident_count }} {{ signal.incident_unit|default('signal incidents', true) }}</span>
+                    <span class="analytics-chip">{{ signal.percent|round|int }}% of active submissions in scope</span>
+                </div>
+                {% if signal.related_rule_labels %}
+                <div class="analytics-chip-list mt-sm">
+                    {% for label in signal.related_rule_labels[:3] %}
+                    <span class="analytics-chip">{{ label }}</span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+                {% if signal.evidence_examples %}
+                <p class="analytics-section-note mt-sm">Evidence: {{ signal.evidence_examples|join(' | ') }}</p>
+                {% endif %}
+                <div class="analytics-filter-actions mt-md">
+                    <button type="button" class="btn btn-ghost btn-sm js-signal-filter" data-label="{{ signal.title }}" data-rules="{{ signal.related_rules|join('|') }}" data-students="{{ signal.affected_students|join('|') }}">Filter review queue</button>
+                    {% if signal.examples %}
+                    <button type="button" class="btn btn-secondary btn-sm js-student-filter" data-student="{{ signal.examples[0] }}">Inspect {{ signal.examples[0] }}</button>
+                    {% endif %}
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="analytics-empty-inline">No repeated cohort-level issues were detected in the current assignment scope.</div>
+        {% endif %}
+        </div>
+        </details>
+
+        <details class="card analytics-collapse-card analytics-nav-target" id="scoring-sources">
+        <summary>
+            <div>
+                <h2 class="card-title">Scoring Sources and Confidence Effects</h2>
+            </div>
+        </summary>
+        <div class="analytics-collapse-body">
+            {% if score_composition %}
+            <div class="analytics-score-source-grid">
+                {% for source in score_composition %}
+                <article class="analytics-score-source-card">
+                    <div class="analytics-summary-badges jc-between">
+                        <strong>{{ source.label }}</strong>
+                        <span class="badge badge-secondary">{{ source.submissions_affected|default(source.students_affected, true) }} submission{{ '' if (source.submissions_affected|default(source.students_affected, true)) == 1 else 's' }}</span>
+                    </div>
+                    <div class="analytics-list-stack">
+                        <div class="analytics-coverage-detail-item"><span>Fail incidents</span><strong>{{ source.fail_incidents|default(0, true) }}</strong></div>
+                        <div class="analytics-coverage-detail-item"><span>Warning incidents</span><strong>{{ source.warning_incidents|default(0, true) }}</strong></div>
+                        <div class="analytics-coverage-detail-item"><span>Skipped incidents</span><strong>{{ source.skipped_incidents|default(0, true) }}</strong></div>
+                        <div class="analytics-coverage-detail-item"><span>Confidence-reduced submissions</span><strong>{{ source.confidence_reduced_submissions|default(0, true) }}</strong></div>
+                    </div>
+                    <div class="analytics-summary-badges">
+                        <span class="analytics-chip">{{ source.percent|round|int }}% of active submissions affected</span>
+                        {% if source.examples %}
+                        <span class="analytics-chip">Examples: {{ source.examples|join(', ') }}</span>
+                        {% endif %}
+                    </div>
+                </article>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="analytics-empty-inline">No scoring-source detail is available yet.</div>
+            {% endif %}
+        </div>
+        </details>
+    </section>
+    {% endif %}
+</div>
+
+<div id="analytics-tooltip" class="analytics-tooltip" role="status" aria-hidden="true"></div>
+
+<div
+    id="analytics-js-config"
+    hidden
+    data-run-detail-pattern="{{ url_for('runs.run_detail', run_id='__RUN_ID__') }}"
+    data-batch-report-pattern="{{ url_for('batch.batch_submission_view', run_id='__RUN_ID__', submission_id='__SUBMISSION_ID__') }}"
+></div>
+
+<aside id="analytics-student-drawer" class="analytics-drawer" aria-hidden="true">
+    <div class="analytics-drawer-backdrop" data-drawer-close="true"></div>
+    <div class="analytics-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="analytics-drawer-title">
+        <div class="analytics-drawer-header">
+            <div>
+                <h2 id="analytics-drawer-title" class="card-title">Student subset</h2>
+            </div>
+            <button type="button" id="close-analytics-drawer" class="btn btn-ghost btn-sm">Close</button>
+        </div>
+        <div class="analytics-drawer-summary mt-md">
+            <div class="analytics-summary-badges" id="analytics-drawer-badges"></div>
+            <div class="analytics-actions">
+                <button type="button" id="analytics-drawer-filter-queue" class="btn btn-secondary btn-sm">Filter review queue</button>
+                <button type="button" id="analytics-drawer-clear-selection" class="btn btn-ghost btn-sm">Clear selection</button>
+            </div>
+        </div>
+        <div id="analytics-drawer-list" class="analytics-drawer-list"></div>
+    </div>
+</aside>
+
+<script>
+window.AMS_CHART_DATA = {{ interactive_graphs | tojson }};
+</script>
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('static', filename='js/pages/analytics-charts.js') }}" defer></script>
+{% endblock %}
+{% endblock %}
+

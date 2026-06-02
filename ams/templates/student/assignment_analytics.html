@@ -1,0 +1,286 @@
+{% extends "base.html" %}
+{% block title %}Your Performance - {{ assignment.title }} - AMS{% endblock %}
+
+{% block content %}
+{% set student = analytics.student|default({}, true) %}
+{% set cohort = analytics.cohort|default({}, true) %}
+{% set graphs = analytics.graphs|default({}, true) %}
+{% set histogram = graphs.histogram|default({}, true) %}
+{% set scatter = graphs.scatter|default({}, true) %}
+{% set show_attempt_reason = student.selection_reason and student.selection_reason != 'Active because it is the most recent valid submission.' %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/analytics.css') }}">
+{% endblock %}
+
+<div class="student-analytics-shell">
+    <section class="card student-analytics-hero">
+        <div class="d-grid gap-lg">
+            <div class="student-analytics-kicker">Your performance</div>
+            <div class="student-analytics-meta">
+                <a href="{{ url_for('student.coursework') }}" class="page-back-link">Back to coursework</a>
+                <span class="badge badge-secondary">{{ assignment.profile|replace('_', ' ')|title }}</span>
+            </div>
+            <div>
+                <h1 class="mb-sm">{{ assignment.title }}</h1>
+                <p class="student-analytics-tagline">{{ student.summary_line }}</p>
+            </div>
+            <div class="student-analytics-badges">
+                <span class="badge badge-primary">{{ student.result_label }}</span>
+                {% if student.overall_percent is not none %}<span class="badge badge-success">Your result: {{ student.overall_percent }}%</span>{% endif %}
+                <span class="badge {% if student.confidence == 'high' %}badge-success{% elif student.confidence == 'medium' %}badge-warning{% else %}badge-danger{% endif %}">Confidence: {{ student.confidence_label }}</span>
+                {% if student.manual_review_recommended %}<span class="badge badge-warning">Manual review: Recommended</span>{% endif %}
+                {% if student.attempt_number %}<span class="badge badge-secondary">Attempt {{ student.attempt_number }}</span>{% endif %}
+                {% if student.is_active %}<span class="badge badge-success">Active result</span>{% endif %}
+                {% if student.source_type %}<span class="badge badge-secondary">{{ student.source_type|replace('_', ' ')|title }}</span>{% endif %}
+            </div>
+            {% if show_attempt_reason %}
+            <div class="callout-card callout-card--info">
+                <div class="callout-title">Submission selection</div>
+                <p class="callout-text">{{ student.selection_reason }}</p>
+            </div>
+            {% endif %}
+        </div>
+        <aside class="student-analytics-hero-panel">
+            <h2 class="card-title">Assignment result</h2>
+            <div class="student-analytics-stats">
+                <div class="student-analytics-stat"><span class="student-analytics-tagline">Submitted</span><strong>{{ student.submitted_at[:10] if student.submitted_at else '-' }}</strong></div>
+                <div class="student-analytics-stat"><span class="student-analytics-tagline">Cohort position</span><strong>{{ student.cohort_position|capitalize }}</strong></div>
+                <div class="student-analytics-stat"><span class="student-analytics-tagline">Cohort median</span><strong>{{ cohort.median_score_percent|round|int if cohort.median_score_percent is not none else '-' }}%</strong></div>
+                <div class="student-analytics-stat"><span class="student-analytics-tagline">Cohort size</span><strong>{{ cohort.submission_count }}</strong></div>
+            </div>
+            <div class="student-analytics-card p-4">
+                <strong style="display:block; margin-bottom:0.4rem;">Confidence and fairness</strong> {# layout-specific, intentional #}
+                <div class="student-analytics-tagline">{{ student.confidence_explanation }}</div>
+                <div class="student-analytics-tagline mt-055">{{ student.confidence_fairness_note }}</div>
+            </div>
+        </aside>
+    </section>
+
+    <nav id="student-analytics-nav" class="student-analytics-nav">
+        <div class="student-analytics-nav-scroll">
+            <a href="#student-insights" class="student-analytics-nav-link" data-student-analytics-target="student-insights">Insights</a>
+            <a href="#student-feedback" class="student-analytics-nav-link" data-student-analytics-target="student-feedback">Personal feedback</a>
+            <a href="#student-cohort-context" class="student-analytics-nav-link" data-student-analytics-target="student-cohort-context">Cohort context</a>
+            <a href="#student-priority" class="student-analytics-nav-link" data-student-analytics-target="student-priority">Improve next</a>
+            <a href="#student-requirements" class="student-analytics-nav-link" data-student-analytics-target="student-requirements">Requirements</a>
+            <a href="#student-checks" class="student-analytics-nav-link" data-student-analytics-target="student-checks">Detailed checks</a>
+        </div>
+    </nav>
+
+    <section id="student-insights" class="card student-analytics-anchor">
+        <div class="section-heading-row"><h2 class="card-title">Personal insight summary</h2></div>
+        <div class="student-analytics-grid">
+            <div class="student-analytics-card">
+                <ul class="student-analytics-list">
+                    {% for insight in analytics.personal_insights %}
+                    <li><strong>{{ insight.title }}</strong><br>{{ insight.text }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            <div class="student-analytics-card">
+                <h3 class="card-title" style="font-size: 1.05rem;">Needs attention</h3> {# layout-specific, intentional #}
+                <div class="student-analytics-check-list">
+                    {% for item in analytics.needs_attention %}
+                    <article class="student-analytics-check-card">
+                        <div class="student-analytics-badges jc-between">
+                            <strong>{{ item.title }}</strong>
+                            <span class="badge {% if item.severity == 'high' %}badge-danger{% elif item.severity == 'medium' %}badge-warning{% else %}badge-secondary{% endif %}">{{ item.severity|capitalize }}</span>
+                        </div>
+                        <div class="student-analytics-tagline mt-06">{{ item.text }}</div>
+                    </article>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section id="student-feedback" class="card student-analytics-anchor">
+        <div class="section-heading-row">
+            <div><h2 class="card-title">Personalised feedback</h2></div>
+            {% if llm_feedback_enabled %}
+            <div class="student-analytics-feedback-actions">
+                <span id="student-feedback-status" class="badge badge-secondary">Deterministic wording</span>
+                <button type="button" id="generate-student-feedback" class="btn btn-secondary">Generate personalised feedback</button>
+            </div>
+            {% endif %}
+        </div>
+        <div id="student-feedback-panel" class="student-analytics-feedback-panel">
+            <div class="d-grid gap-md">
+                {% if deterministic_feedback.headline %}
+                <div class="student-analytics-card p-4">
+                    <strong>{{ deterministic_feedback.headline }}</strong>
+                </div>
+                {% endif %}
+                {% for item in deterministic_feedback.feedback %}
+                <article class="student-analytics-check-card">
+                    <strong>{{ item.title }}</strong>
+                    <div class="student-analytics-tagline mt-055">{{ item.text }}</div>
+                </article>
+                {% endfor %}
+                {% if not deterministic_feedback.headline and not deterministic_feedback.feedback %}
+                <div class="student-analytics-feedback-empty">Personalised feedback is not available for this submission yet.</div>
+                {% endif %}
+            </div>
+        </div>
+    </section>
+
+    <section id="student-cohort-context" class="card student-analytics-anchor">
+        <div class="section-heading-row">
+            <div><h2 class="card-title">Cohort context</h2></div>
+            <div class="student-analytics-legend">
+                <span class="badge badge-secondary">Cohort</span>
+                <span class="badge badge-primary">You</span>
+            </div>
+        </div>
+        <div class="analytics-graph-grid">
+            <article class="analytics-graph-card analytics-graph-card--histogram">
+                <div class="analytics-graph-header">
+                    <div>
+                        <h3>Assignment Mark Distribution Histogram</h3>
+                    </div>
+                </div>
+                <div class="analytics-graph-body">
+                    <div id="student-histogram" class="analytics-chart-shell analytics-chart-shell--histogram" aria-label="Mark distribution chart"></div>
+                    <div id="student-histogram-meta" class="analytics-histogram-meta"></div>
+                    {% if histogram.unscored_submissions|default(0, true) %}
+                    <div class="analytics-graph-caption">{{ histogram.unscored_submissions }} submission{{ '' if histogram.unscored_submissions == 1 else 's' }} currently have no score and are excluded from the plotted bands.</div>
+                    {% endif %}
+                </div>
+            </article>
+            <article class="analytics-graph-card">
+                <div class="analytics-graph-header">
+                    <div>
+                        <h3>Static / Code Quality vs Behavioural / Functional Score</h3>
+                    </div>
+                </div>
+                <div class="analytics-graph-body">
+                    <div class="analytics-legend analytics-legend--compact">
+                        <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-success);"></span>High confidence</span> {# layout-specific, intentional #}
+                        <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-warning);"></span>Medium confidence</span> {# layout-specific, intentional #}
+                        <span class="analytics-legend-item"><span class="analytics-legend-swatch" style="background:var(--color-danger);"></span>Low confidence</span> {# layout-specific, intentional #}
+                        <span class="analytics-legend-item"><span class="analytics-legend-swatch analytics-legend-swatch--outlined"></span>Manual review</span>
+                        <span class="analytics-legend-item"><span class="analytics-legend-swatch analytics-legend-swatch--student"></span>You</span> {# layout-specific, intentional #}
+                    </div>
+                    <div id="student-scatter" class="analytics-chart-shell" aria-label="Static versus functional chart"></div>
+                    <div id="student-scatter-quadrant-note" class="analytics-context-note">Click a quadrant to display what that region represents.</div>
+                </div>
+            </article>
+        </div>
+    </section>
+
+    <section id="student-priority" class="card student-analytics-anchor">
+        <div class="section-heading-row"><h2 class="card-title">Your strengths and areas for improvement</h2></div>
+        <div class="student-analytics-grid">
+            <div class="student-analytics-card">
+                <h3 class="card-title" style="font-size: 1.05rem;">Strengths</h3> {# layout-specific, intentional #}
+                <ul class="student-analytics-list">
+                    {% for item in analytics.strengths %}
+                    <li><strong>{{ item.title }}</strong><br>{{ item.detail }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            <div class="student-analytics-card">
+                <h3 class="card-title" style="font-size: 1.05rem;">Improve next</h3> {# layout-specific, intentional #}
+                <ul class="student-analytics-list">
+                    {% for item in analytics.improvements %}
+                    <li><strong>{{ item.title }}</strong><br>{{ item.detail }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </section>
+
+    <section id="student-requirements" class="card student-analytics-anchor">
+        <div class="section-heading-row"><h2 class="card-title">Requirement and component comparison</h2></div>
+        <div class="student-analytics-grid">
+            <div class="student-analytics-card">
+                <h3 class="card-title" style="font-size: 1.05rem;">Component performance</h3> {# layout-specific, intentional #}
+                <div class="student-analytics-compare-list">
+                    {% for row in analytics.component_comparison %}
+                    <article class="student-analytics-compare-row">
+                        <div class="student-analytics-badges jc-between">
+                            <strong>{{ row.title }}</strong>
+                            <span class="badge badge-secondary">{{ row.interpretation }}</span>
+                        </div>
+                        <div class="student-analytics-tagline">You {{ row.student_percent|round|int if row.student_percent is not none else '-' }}%, cohort median {{ row.cohort_median_percent|round|int if row.cohort_median_percent is not none else '-' }}%</div>
+                        <div class="student-analytics-track">
+                            <span class="student-analytics-track-fill" style="width: {{ row.student_percent|default(0, true) }}%;"></span> {# layout-specific, intentional #}
+                            {% if row.cohort_median_percent is not none %}
+                            <span class="student-analytics-track-marker" style="left: {{ row.cohort_median_percent }}%;"></span> {# layout-specific, intentional #}
+                            {% endif %}
+                        </div>
+                    </article>
+                    {% endfor %}
+                </div>
+            </div>
+            <div class="student-analytics-card">
+                <h3 class="card-title" style="font-size: 1.05rem;">Top failing requirements in cohort context</h3> {# layout-specific, intentional #}
+                <div class="student-analytics-requirement-list">
+                    {% for row in analytics.top_failing_context %}
+                    <article class="student-analytics-requirement-row">
+                        <div class="student-analytics-badges jc-between">
+                            <strong>{{ row.label }}</strong>
+                            <span class="badge {% if row.student_status == 'FAIL' %}badge-danger{% elif row.student_status == 'PARTIAL' %}badge-warning{% elif row.student_status == 'MET' %}badge-success{% else %}badge-secondary{% endif %}">{{ row.student_label }}</span>
+                        </div>
+                        <div class="student-analytics-tagline">Cohort attainment {{ row.cohort_attainment_percent|round|int }}%{% if row.common_issue %} · Common cohort issue{% endif %}</div>
+                        {% if row.message %}<div class="student-analytics-tagline">{{ row.message }}</div>{% endif %}
+                        <div class="student-analytics-tagline"><span class="badge badge-secondary">{{ row.rule_id }}</span></div>
+                    </article>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <section class="card">
+        <div class="section-heading-row"><h2 class="card-title">Requirement coverage by component</h2></div>
+        <div class="student-analytics-requirement-list">
+            {% for row in analytics.requirement_comparison %}
+            <article class="student-analytics-requirement-row">
+                <div class="student-analytics-badges jc-between">
+                    <strong>{{ row.title }}</strong>
+                    <span class="badge {% if row.student_status == 'MET' %}badge-success{% elif row.student_status == 'PARTIAL' %}badge-warning{% elif row.student_status == 'FAIL' %}badge-danger{% else %}badge-secondary{% endif %}">{{ row.student_label }}</span>
+                </div>
+                <div class="student-analytics-tagline">Cohort fully met {{ row.cohort_met_percent|round|int }}% · Cohort partial {{ row.cohort_partial_percent|round|int }}%</div>
+            </article>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section id="student-checks" class="card student-analytics-anchor">
+        <div class="section-heading-row"><h2 class="card-title">Detailed checks and evidence</h2></div>
+        <div class="student-analytics-check-list">
+            {% for row in analytics.detailed_checks %}
+            <article class="student-analytics-check-card">
+                <div class="student-analytics-badges jc-between">
+                    <strong>{{ row.label }}</strong>
+                    <span class="badge {% if row.status == 'FAIL' %}badge-danger{% elif row.status == 'WARN' %}badge-warning{% else %}badge-secondary{% endif %}">{{ row.status_label }}</span>
+                </div>
+                <div class="student-analytics-tagline mt-06">{{ row.message }}</div>
+                <div class="student-analytics-badges mt-075">
+                    {% if row.component %}<span class="badge badge-secondary">{{ row.component|upper }}</span>{% endif %}
+                    {% if row.stage %}<span class="badge badge-secondary">{{ row.stage|replace('_', ' ')|title }}</span>{% endif %}
+                    <span class="badge badge-secondary">{{ row.id }}</span>
+                    {% if row.cohort_context %}<span class="badge badge-info">{{ row.cohort_context }}</span>{% endif %}
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+    </section>
+
+</div>
+
+<div id="analytics-tooltip" class="analytics-tooltip" role="status" aria-hidden="true"></div>
+<script>
+window.AMS_STUDENT_DATA = {
+    graphs: {{ analytics.graphs | tojson }},
+    feedbackUrl: {{ url_for('student.personalised_feedback_json', assignment_id=assignment.assignmentID) | tojson }}
+};
+</script>
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('static', filename='js/pages/student-analytics.js') }}" defer></script>
+{% endblock %}
+{% endblock %}
+

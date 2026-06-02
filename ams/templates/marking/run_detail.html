@@ -1,0 +1,709 @@
+{% extends "base.html" %}
+{% from "macros/_findings.html" import
+    artifact_url,
+    render_mapping,
+    render_raw_finding_detail,
+    environment_label,
+    status_badge_class,
+    system_item_class,
+    render_environment_state,
+    render_system_check_item with context %}
+{% from "macros/_ui.html" import status_badge %}
+{% block title %}Run Detail - AMS{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/run-detail.css') }}">
+{% endblock %}
+
+{% block content %}
+{% set viewer_role = view_as_role or user_role %}
+{% set back_target = back_url if back_url is defined and back_url else (url_for('student.coursework') if viewer_role == 'student' else (url_for('assignment_mgmt.assignment_detail', assignment_id=run.assignment_id) if run.assignment_id else url_for('runs.runs'))) %}
+{% set back_label = 'Back to coursework' if viewer_role == 'student' else ('Back to assignment' if run.assignment_id else 'Back to runs') %}
+{% set run_status = run.status|default('completed')|lower %}
+{% set is_student = (user_role == 'student') %}
+{% set hide_grades = (is_student and not marks_released) %}
+{% set detail = detail_view|default({}, true) %}
+{% set decision = detail.decision|default({}, true) %}
+{% set report = report if report is defined else none %}
+{% set submission_meta = report.metadata.submission_metadata|default({}, true) if report else {} %}
+{% set submitted_label = (submission_meta.timestamp|default(run.created_at, true))|format_submission_datetime %}
+{% set marks_tone = 'success' if marks_released else 'warning' %}
+{% set tone_class = 'is-success' if decision.tone == 'success' else ('is-warning' if decision.tone == 'warning' else 'is-danger') %}
+{% set can_manage_submission = user_role in ['teacher', 'admin'] %}
+{% set can_rerun_submission = can_manage_submission and run_status != 'pending' and (batch_submission_id or run.mode != 'batch') %}
+{% set can_download_json = report and (batch_submission_id or run.mode != 'batch') %}
+{% set can_view_assignment_analytics = viewer_role == 'student' and run.assignment_id and marks_released %}
+{% set current_attempt = attempt|default({}, true) %}
+{% set attempt_history_list = attempt_history|default([], true) %}
+{% set active_attempt_id = attempt_summary.active_attempt_id|default('', true) if attempt_summary else '' %}
+{% set latest_attempt_id = attempt_summary.latest_attempt_id|default('', true) if attempt_summary else '' %}
+
+<div class="submission-detail-shell">
+    <section class="page-hero page-hero--split">
+        <div class="page-hero-main">
+            <div class="submission-hero-actions">
+                <a href="{{ back_target }}" class="page-back-link">{{ back_label }}</a>
+                {% if can_view_assignment_analytics %}
+                <a href="{{ url_for('student.assignment_analytics', assignment_id=run.assignment_id) }}" class="btn btn-primary submission-hero-action-link">View analytics</a>
+                {% endif %}
+            </div>
+            <div class="page-kicker">{% if viewer_role == 'student' %}Submission report{% else %}Marker review{% endif %}</div>
+            <h1>{% if run.student_id and run.assignment_id %}{{ run.student_id }} / {{ run.assignment_id }}{% elif run.assignment_id %}{{ run.assignment_id }}{% else %}Submission result{% endif %}</h1>
+            <div class="page-status-row">
+                {{ status_badge('Marks released' if marks_released else 'Marks withheld', marks_tone) }}
+                <span class="badge badge-secondary">{{ (detail.assessment_context.profile|default(run.profile|default('unknown'), true))|replace('_', ' ')|title }}</span>
+                {% if current_attempt.attempt_number %}<span class="badge badge-secondary">Attempt {{ current_attempt.attempt_number }}</span>{% endif %}
+                {% if run.is_active %}<span class="badge badge-success">Active attempt</span>{% elif current_attempt.attempt_number %}<span class="badge badge-secondary">History attempt</span>{% endif %}
+                {% if run_status == 'pending' %}<span class="badge badge-warning">Rerun queued</span>{% elif run_status in ['failed', 'error'] %}<span class="badge badge-danger">Latest rerun failed</span>{% elif run.llm_error_flagged %}<span class="badge badge-warning">Manual review required</span>{% endif %}
+            </div>
+
+            {% if attempt_summary and attempt_summary.selection_reason and (attempt_history_list|length > 1 or not run.is_active) %}
+            <div class="callout-card callout-card--info mt-md">
+                <div class="callout-title">{% if run.is_active %}Current selection{% else %}Attempt status{% endif %}</div>
+                <p class="callout-text">{{ attempt_summary.selection_reason }}</p>
+            </div>
+            {% endif %}
+
+            {% if not hide_grades %}
+            <div class="submission-detail-banner">
+                <div>
+                    <div class="submission-banner-kicker">Recommended outcome</div>
+                    <h2 class="submission-banner-title {{ tone_class }}">{{ decision.outcome|default('Manual decision needed', true) }}</h2>
+                    <div class="page-status-row mt-sm">
+                        <span class="submission-band">Mark band <strong>{{ decision.mark_band|default('Hold', true) }}</strong></span>
+                        {{ status_badge('Manual review ' ~ decision.manual_review_label|default('Required', true), 'warning' if decision.manual_review_required else 'success') }}
+                        {{ status_badge(decision.confidence_level|default('unknown', true)|title ~ ' confidence', 'success' if decision.confidence_level == 'high' else ('warning' if decision.confidence_level == 'medium' else 'danger')) }}
+                    </div>
+                </div>
+                <div class="submission-banner-meta">
+                    <article class="submission-banner-metric">
+                        <span class="submission-banner-metric-label">Internal score</span>
+                        <div class="submission-banner-metric-value">{{ decision.internal_score_percent if decision.internal_score_percent is not none else '--' }}{% if decision.internal_score_percent is not none %}%{% endif %}</div>
+                    </article>
+                    <article class="submission-banner-metric">
+                        <span class="submission-banner-metric-label">Confidence</span>
+                        <div class="submission-banner-metric-value">{{ decision.confidence_level|default('unknown', true)|title }}</div>
+                        <div class="submission-detail-note">{{ decision.confidence_explanation|default('Confidence explanation unavailable.', true) }}</div>
+                    </article>
+                    <article class="submission-banner-metric">
+                        <span class="submission-banner-metric-label">Top concerns</span>
+                        {% if decision.reasons %}
+                        <ul class="submission-concern-list">{% for reason in decision.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>
+                        {% else %}
+                        <div class="submission-detail-note">No major concerns flagged.</div>
+                        {% endif %}
+                    </article>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
+        <aside class="page-side-panel">
+            <h2 class="card-title">Submission context</h2>
+            <div class="info-grid info-grid--2">
+                <div class="info-item"><span class="info-item-label">Student</span><span class="info-item-value">{{ run.student_id|default('Unknown') }}</span></div>
+                <div class="info-item"><span class="info-item-label">Assignment</span><span class="info-item-value">{{ run.assignment_id|default('Standalone') }}</span></div>
+                <div class="info-item"><span class="info-item-label">Profile</span><span class="info-item-value">{{ detail.assessment_context.profile|default(run.profile|default('Unknown'), true)|replace('_', ' ')|title }}</span></div>
+                <div class="info-item"><span class="info-item-label">Submitted</span><span class="info-item-value">{{ submitted_label }}</span></div>
+                {% if current_attempt.source_type %}<div class="info-item"><span class="info-item-label">Source</span><span class="info-item-value">{{ current_attempt.source_type|replace('_', ' ')|title }}</span></div>{% endif %}
+                {% if current_attempt.validity_status %}<div class="info-item"><span class="info-item-label">Validity</span><span class="info-item-value">{{ status_badge(current_attempt.validity_status|title, 'danger' if current_attempt.validity_status == 'invalid' else ('warning' if current_attempt.validity_status == 'pending' else 'success')) }}</span></div>{% endif %}
+            </div>
+            {% if attempt_history_list %}
+            <div class="mt-lg">
+                <div class="submission-card-title">Submission history</div>
+                <div class="submission-system-list">
+                    {% for item in attempt_history_list[:6] %}
+                    {% set item_url = url_for('batch.batch_submission_view', run_id=item.run_id, submission_id=item.batch_submission_id) if item.batch_submission_id else url_for('runs.run_detail', run_id=item.run_id) %}
+                    <article class="submission-system-item">
+                        <div class="submission-card-head">
+                            <div>
+                                <h4 class="submission-card-title"><a href="{{ item_url }}" class="table-title-link">Attempt {{ item.attempt_number }}</a></h4>
+                                <div class="submission-secondary-id">{{ item.submitted_at|format_submission_datetime }}</div>
+                            </div>
+                            <div class="page-status-row">
+                                {% if item.id == active_attempt_id %}<span class="badge badge-success">Active</span>{% endif %}
+                                {% if item.id == latest_attempt_id %}<span class="badge badge-secondary">Latest</span>{% endif %}
+                                <span class="badge {% if item.validity_status == 'valid' %}badge-success{% elif item.validity_status == 'pending' %}badge-warning{% else %}badge-danger{% endif %}">{{ item.validity_status|title }}</span>
+                            </div>
+                        </div>
+                        <p class="submission-detail-note">{{ item.source_type|replace('_', ' ')|title }}{% if item.overall_score is not none %} • {{ (item.overall_score * 100)|round|int }}%{% endif %}</p>
+                    </article>
+                    {% endfor %}
+                </div>
+            </div>
+            {% endif %}
+        </aside>
+    </section>
+
+    {% if hide_grades %}
+    <section class="callout-card callout-card--warning">
+        <div class="callout-title">Grades are not yet released</div>
+        <p class="callout-text">Your teacher has not released marks for this assignment. Once marks are released, your score, summary feedback, and evidence will appear here.</p>
+    </section>
+    {% else %}
+    <nav class="detail-tab-nav" data-tab-group data-sticky-local-nav aria-label="Submission detail views">
+        <div class="detail-tab-scroll">
+            <div class="detail-tab-group">
+                <button type="button" class="detail-tab-button is-active" id="submission-tab-summary" role="tab" aria-selected="true" aria-controls="submission-summary-panel" data-tab-target="submission-summary-panel">Summary</button>
+                <button type="button" class="detail-tab-button" id="submission-tab-evidence" role="tab" aria-selected="false" aria-controls="submission-evidence-panel" data-tab-target="submission-evidence-panel">Evidence <span class="detail-tab-count">{{ detail.evidence_items|length }}</span></button>
+                <button type="button" class="detail-tab-button" id="submission-tab-debug" role="tab" aria-selected="false" aria-controls="submission-debug-panel" data-tab-target="submission-debug-panel">Debug / System details</button>
+            </div>
+        </div>
+        {% if can_rerun_submission or can_download_json %}
+        <div class="detail-nav-actions">
+            {% if can_rerun_submission %}
+                {% if batch_submission_id %}
+                <form method="POST" action="{{ url_for('batch.batch_submission_rerun', run_id=run_id, submission_id=batch_submission_id) }}" data-job-form="rerun">
+                    <button type="submit" class="btn btn-warning btn-sm">Rerun Submission</button>
+                </form>
+                {% elif run.mode != 'batch' %}
+                <form method="POST" action="{{ url_for('runs.run_submission_rerun', run_id=run_id) }}" data-job-form="rerun">
+                    <button type="submit" class="btn btn-warning btn-sm">Rerun Submission</button>
+                </form>
+                {% endif %}
+            {% endif %}
+            {% if can_download_json %}
+                {% if batch_submission_id %}
+                <div class="export-dropdown" data-export-dropdown>
+                    <button type="button" class="btn btn-secondary btn-sm export-dropdown-trigger" aria-haspopup="true" aria-expanded="false">
+                        Export Results
+                        <span class="dropdown-caret"></span>
+                    </button>
+                    <div class="export-dropdown-menu" role="menu">
+                        <a href="{{ url_for('batch.batch_submission_report', run_id=run_id, submission_id=batch_submission_id) }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon json">JSON</span>
+                            JSON Format
+                        </a>
+                        <a href="{{ url_for('batch.batch_submission_export', run_id=run_id, submission_id=batch_submission_id, format='csv') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon csv">CSV</span>
+                            CSV Format
+                        </a>
+                        <a href="{{ url_for('batch.batch_submission_export', run_id=run_id, submission_id=batch_submission_id, format='txt') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon txt">TXT</span>
+                            Plain Text
+                        </a>
+                        <a href="{{ url_for('batch.batch_submission_export', run_id=run_id, submission_id=batch_submission_id, format='pdf') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon pdf">PDF</span>
+                            PDF Document
+                        </a>
+                    </div>
+                </div>
+                {% elif run.mode != 'batch' %}
+                <div class="export-dropdown" data-export-dropdown>
+                    <button type="button" class="btn btn-secondary btn-sm export-dropdown-trigger" aria-haspopup="true" aria-expanded="false">
+                        Export Results
+                        <span class="dropdown-caret"></span>
+                    </button>
+                    <div class="export-dropdown-menu" role="menu">
+                        <a href="{{ url_for('export.download', run_id=run_id, filename='report.json') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon json">JSON</span>
+                            JSON Format
+                        </a>
+                        <a href="{{ url_for('export.individual_submission_export', run_id=run_id, format='csv') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon csv">CSV</span>
+                            CSV Format
+                        </a>
+                        <a href="{{ url_for('export.individual_submission_export', run_id=run_id, format='txt') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon txt">TXT</span>
+                            Plain Text
+                        </a>
+                        <a href="{{ url_for('export.individual_submission_export', run_id=run_id, format='pdf') }}" class="export-dropdown-item" role="menuitem">
+                            <span class="format-icon pdf">PDF</span>
+                            PDF Document
+                        </a>
+                    </div>
+                </div>
+                {% endif %}
+            {% endif %}
+        </div>
+        {% endif %}
+    </nav>
+
+    <div class="submission-tab-panels">
+        <section id="submission-summary-panel" role="tabpanel" aria-labelledby="submission-tab-summary">
+            <div class="submission-summary-grid">
+                <section class="card">
+                    <div class="submission-section-heading">
+                        <div><h2 class="submission-section-title">Student issues</h2></div>
+                    </div>
+                    {% if detail.student_issues %}
+                    <div class="submission-issue-list">
+                        {% for item in detail.student_issues %}
+                        <article class="submission-issue-card {{ 'is-danger' if item.tone == 'danger' else ('is-warning' if item.tone == 'warning' else 'is-success') }}">
+                            <div class="submission-card-head">
+                                <div>
+                                    <h3 class="submission-card-title">{{ item.title }}</h3>
+                                    <div class="submission-secondary-id">{{ item.secondary_id }}</div>
+                                </div>
+                                <div class="page-status-row">
+                                    {% if item.component_label %}<span class="badge badge-info">{{ item.component_label }}</span>{% endif %}
+                                    {% if item.stage %}<span class="badge badge-secondary">{{ item.stage_label }}</span>{% endif %}
+                                    <span class="badge {% if item.tone == 'success' %}badge-success{% elif item.tone == 'warning' %}badge-warning{% else %}badge-danger{% endif %}">{{ item.badge_label }}</span>
+                                </div>
+                            </div>
+                            <p class="submission-detail-note">{{ item.detail|default('No additional detail was recorded.', true) }}</p>
+                        </article>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="callout-card callout-card--success">
+                        <div class="callout-title">No major student-side issue surfaced</div>
+                        <p class="callout-text">No high-priority academic concern needs to be foregrounded ahead of the full evidence review.</p>
+                    </div>
+                    {% endif %}
+                </section>
+
+                <section class="card">
+                    <div class="submission-section-heading">
+                        <div><h2 class="submission-section-title">AMS limitations</h2></div>
+                    </div>
+                    {% if detail.limitations %}
+                    <div class="submission-issue-list">
+                        {% for item in detail.limitations %}
+                        <article class="submission-issue-card is-warning">
+                            <div class="submission-card-head">
+                                <div>
+                                    <h3 class="submission-card-title">{{ item.title }}</h3>
+                                    {% if item.secondary_id %}<div class="submission-secondary-id">{{ item.secondary_id }}</div>{% endif %}
+                                </div>
+                            </div>
+                            <p class="submission-detail-note">{{ item.detail }}</p>
+                        </article>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="callout-card callout-card--success">
+                        <div class="callout-title">Automation completed cleanly</div>
+                        <p class="callout-text">No system, runtime, or browser limitation is currently reducing confidence in this result.</p>
+                    </div>
+                    {% endif %}
+                </section>
+            </div>
+
+            <section class="card">
+                <div class="submission-section-heading">
+                    <div><h2 class="submission-section-title">Confidence explanation</h2></div>
+                </div>
+                <div class="submission-card-grid">
+                    <article class="submission-context-card">
+                        <div class="submission-card-title">Confidence</div>
+                        <div class="submission-score">{{ decision.confidence_level|default('unknown', true)|title }}</div>
+                        <p class="submission-detail-note">{{ decision.confidence_explanation|default('Confidence explanation unavailable.', true) }}</p>
+                    </article>
+                    <article class="submission-context-card">
+                        <div class="submission-card-title">Manual review</div>
+                        <div class="submission-score">{{ decision.manual_review_label|default('Required', true) }}</div>
+                        <p class="submission-detail-note">{% if report and report.score_evidence and report.score_evidence.review and report.score_evidence.review.reasons %}{{ report.score_evidence.review.reasons|join(' ') }}{% else %}{{ 'Manual review has been flagged because reliability or academic concerns need confirmation.' if decision.manual_review_required else 'No extra manual review trigger is currently recorded.' }}{% endif %}</p>
+                    </article>
+                    <article class="submission-context-card">
+                        <div class="submission-card-title">Evaluation state</div>
+                        <div class="submission-score">{{ detail.assessment_context.evaluation_state|default('Awaiting result', true) }}</div>
+                    </article>
+                </div>
+            </section>
+
+            <section class="card">
+                <div class="submission-section-heading">
+                    <div><h2 class="submission-section-title">Component summary</h2></div>
+                </div>
+                {% if detail.component_cards %}
+                <div class="submission-card-grid">
+                    {% for component in detail.component_cards %}
+                    <article class="submission-component-card {{ 'is-danger' if component.tone == 'danger' else ('is-warning' if component.tone == 'warning' else ('is-success' if component.tone == 'success' else '')) }}">
+                        <div class="submission-card-head">
+                            <h3 class="submission-card-title">{{ component.label }}</h3>
+                            <span class="badge {% if component.tone == 'success' %}badge-success{% elif component.tone == 'warning' %}badge-warning{% elif component.tone == 'danger' %}badge-danger{% else %}badge-secondary{% endif %}">{{ component.score_label }}</span>
+                        </div>
+                        <p class="submission-detail-note">{{ component.detail }}</p>
+                    </article>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <div class="submission-empty">No component-level assessment summary is available for this result.</div>
+                {% endif %}
+            </section>
+
+            <section class="card">
+                <div class="submission-section-heading">
+                    <div><h2 class="submission-section-title">Assessment context</h2></div>
+                </div>
+                <div class="submission-card-grid">
+                    <article class="submission-context-card">
+                        <div class="submission-card-title">Automated stages</div>
+                        <ul class="submission-inline-list">
+                            {% for stage in detail.assessment_context.stages %}
+                            <li><strong>{{ stage.label }}:</strong> {{ stage.value }}</li>
+                            {% endfor %}
+                        </ul>
+                    </article>
+                    <article class="submission-context-card">
+                        <div class="submission-card-title">Mapped coursework roles</div>
+                        {% if detail.assessment_context.roles %}
+                        <ul class="submission-inline-list">
+                            {% for role in detail.assessment_context.roles %}
+                            <li><strong>{{ role.title }}:</strong> {{ role.detail }}</li>
+                            {% endfor %}
+                        </ul>
+                        {% else %}
+                        <p class="submission-detail-note">No additional role mapping was recorded for this run.</p>
+                        {% endif %}
+                    </article>
+                </div>
+            </section>
+
+            <section class="card">
+                <div class="submission-section-heading">
+                    <div><h2 class="submission-section-title">Priority findings</h2></div>
+                </div>
+                {% if detail.priority_findings %}
+                <div class="submission-issue-list">
+                    {% for item in detail.priority_findings %}
+                    <article class="submission-issue-card {{ 'is-danger' if item.tone == 'danger' else ('is-warning' if item.tone == 'warning' else 'is-success') }}">
+                        <div class="submission-card-head">
+                            <div>
+                                <h3 class="submission-card-title">{{ item.title }}</h3>
+                                <div class="submission-secondary-id">{{ item.secondary_id }}</div>
+                            </div>
+                            <div class="page-status-row">
+                                {% if item.component_label %}<span class="badge badge-info">{{ item.component_label }}</span>{% endif %}
+                                {% if item.stage %}<span class="badge badge-secondary">{{ item.stage_label }}</span>{% endif %}
+                                <span class="badge {% if item.tone == 'success' %}badge-success{% elif item.tone == 'warning' %}badge-warning{% else %}badge-danger{% endif %}">{{ item.badge_label }}</span>
+                            </div>
+                        </div>
+                        <p class="submission-detail-note">{{ item.detail }}</p>
+                    </article>
+                    {% endfor %}
+                </div>
+                {% else %}
+                <div class="submission-empty">No priority finding needs to be pulled forward beyond the decision summary.</div>
+                {% endif %}
+            </section>
+        </section>
+
+        <section id="submission-evidence-panel" role="tabpanel" aria-labelledby="submission-tab-evidence" hidden>
+            <section class="card" data-evidence-filter-root>
+                <div class="submission-section-heading">
+                    <div><h2 class="submission-section-title">Assessment evidence</h2></div>
+                </div>
+
+                {% set filter_toolbar_variant = 'run_detail_evidence' %}
+                {% include "partials/_filter_toolbar.html" %}
+
+                <div class="page-action-row" style="justify-content:flex-end; margin: var(--space-lg) 0;"> {# layout-specific, intentional #}
+                    <button type="button" class="btn btn-secondary btn-sm" data-disclosure-action="expand" data-disclosure-target="submission-evidence-list">Expand all</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-disclosure-action="collapse" data-disclosure-target="submission-evidence-list">Collapse all</button>
+                </div>
+
+                {% if detail.evidence_items %}
+                <div id="submission-evidence-list" class="submission-evidence-list">
+                    {% for item in detail.evidence_items %}
+                    <details class="submission-evidence-item" data-evidence-item data-search="{{ item.search_text }}" data-status="{{ item.status }}" data-component="{{ item.component_filter }}">
+                        <summary>
+                            <div class="submission-evidence-row">
+                                <div class="submission-evidence-main">
+                                    <div class="submission-secondary-id">{{ item.secondary_id }}</div>
+                                    <h3 class="submission-evidence-title">{{ item.title }}</h3>
+                                    {% if item.detail %}<div class="submission-detail-note">{{ item.detail }}</div>{% endif %}
+                                </div>
+                                <div class="page-status-row">
+                                    <span class="badge badge-secondary">{{ item.type_label }}</span>
+                                    {% if item.component_label %}<span class="badge badge-info">{{ item.component_label }}</span>{% endif %}
+                                    {% if item.stage %}<span class="badge badge-secondary">{{ item.stage_label }}</span>{% endif %}
+                                    <span class="badge {% if item.tone == 'success' %}badge-success{% elif item.tone == 'warning' %}badge-warning{% elif item.tone == 'danger' %}badge-danger{% else %}badge-secondary{% endif %}">{{ item.badge_label }}</span>
+                                </div>
+                            </div>
+                        </summary>
+
+                        <div class="disclosure-body">
+                            {% if item.kind == 'ux' %}
+                            {%- set _ux_finding = item.raw_findings[0] if item.raw_findings else none -%}
+                            {%- set _ux_ev = (_ux_finding.evidence if _ux_finding and _ux_finding.evidence is mapping else {}) -%}
+                            {%- set _ux_review = (_ux_ev.get('ux_review') or {}) if _ux_ev is mapping else {} -%}
+                            {%- set _ux_vision = (_ux_ev.get('vision_analysis') or {}) if _ux_ev is mapping else {} -%}
+                            <div class="submission-ux-layout">
+                                <div class="submission-ux-media">
+                                    {% if _ux_finding and _ux_finding.screenshots %}
+                                        {% for shot in _ux_finding.screenshots %}
+                                        <img src="{{ artifact_url(shot) }}" alt="Page screenshot" class="submission-screenshot submission-screenshot--full" onerror="this.parentElement.innerHTML='<p class=\'submission-detail-note\'>Screenshot unavailable.</p>'">
+                                        {% endfor %}
+                                    {% else %}
+                                    <div class="submission-empty">No screenshot captured.</div>
+                                    {% endif %}
+                                </div>
+                                <div class="submission-ux-content">
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">UX Review</div>
+                                        {% if item.detail %}
+                                        <p class="submission-detail-note">{{ item.detail }}</p>
+                                        {% endif %}
+                                        {% if _ux_review %}
+                                        <dl class="submission-detail-kv">
+                                            {% if _ux_review.get('status') %}<dt>Status</dt><dd>{{ _ux_review.get('status') }}</dd>{% endif %}
+                                            {% if _ux_review.get('overall_score') is not none %}<dt>Score</dt><dd>{{ _ux_review.get('overall_score') }}</dd>{% endif %}
+                                            {% if _ux_review.get('improvement_recommendation') and _ux_review.get('improvement_recommendation') != item.detail %}
+                                            <dt>Improvements</dt><dd>{{ _ux_review.get('improvement_recommendation') }}</dd>
+                                            {% endif %}
+                                        </dl>
+                                        {% endif %}
+                                        {% if _ux_vision %}
+                                        {%- set _vision_summary = _ux_vision.get('description') or _ux_vision.get('summary') -%}
+                                        {% if _vision_summary %}
+                                        <div class="submission-card-title mt-075">Vision analysis</div>
+                                        <p class="submission-detail-note">{{ _vision_summary }}</p>
+                                        {% endif %}
+                                        {% endif %}
+                                    </article>
+                                    {% if _ux_finding %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-secondary-id">{{ _ux_finding.id }}</div>
+                                        {{ render_mapping(_ux_ev, ('snippet', 'snippets', 'content', 'llm_feedback', 'hybrid_score', 'vision_analysis', 'ux_review', 'screenshot', 'page')) }}
+                                    </article>
+                                    {% endif %}
+                                </div>
+                            </div>
+                            {% else %}
+                            <div class="submission-detail-body-grid">
+                                <div class="submission-issue-list">
+                                    {% if item.kind == 'requirement' and item.requirement %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">Requirement ledger entry</div>
+                                        <dl class="submission-detail-kv">
+                                            <dt>Status</dt><dd>{{ item.requirement.status }}</dd>
+                                            <dt>Score</dt><dd>{{ item.score_display }}</dd>
+                                            <dt>Component</dt><dd>{{ item.component_label }}</dd>
+                                            <dt>Stage</dt><dd>{{ item.stage_label }}</dd>
+                                            <dt>Required</dt><dd>{{ 'Yes' if item.required else 'No' }}</dd>
+                                            {% if item.requirement.aggregation_mode %}<dt>Aggregation</dt><dd>{{ item.requirement.aggregation_mode }}</dd>{% endif %}
+                                            {% if item.requirement.skipped_reason %}<dt>Skipped reason</dt><dd>{{ item.requirement.skipped_reason }}</dd>{% endif %}
+                                        </dl>
+                                    </article>
+                                    {% endif %}
+
+                                    {% if item.kind == 'check' and item.check %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">Automated check summary</div>
+                                        <dl class="submission-detail-kv">
+                                            <dt>Status</dt><dd>{{ item.check.status }}</dd>
+                                            <dt>Occurrences</dt><dd>{{ item.check.occurrences }}</dd>
+                                            {% if item.check.weight is not none %}<dt>Weight</dt><dd>{{ item.check.weight }}</dd>{% endif %}
+                                            {% if item.check.sources %}<dt>Sources</dt><dd>{{ item.check.sources|join(', ') }}</dd>{% endif %}
+                                        </dl>
+                                        {% if item.check.messages %}
+                                        <ul class="submission-inline-list">{% for message in item.check.messages %}<li>{{ message }}</li>{% endfor %}</ul>
+                                        {% endif %}
+                                    </article>
+                                    {% endif %}
+
+                                    {% if item.kind == 'behavioural' and item._bev %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">Behavioural test execution</div>
+                                        <dl class="submission-detail-kv">
+                                            <dt>Test</dt><dd>{{ item._bev.test_id }}</dd>
+                                            <dt>Status</dt><dd>{{ item._bev.status }}</dd>
+                                            <dt>Component</dt><dd>{{ item._bev.component }}</dd>
+                                            {% if item._bev.duration_ms is not none %}<dt>Duration</dt><dd>{{ item._bev.duration_ms }} ms</dd>{% endif %}
+                                            {% if item._bev.exit_code is not none %}<dt>Exit code</dt><dd>{{ item._bev.exit_code }}</dd>{% endif %}
+                                        </dl>
+                                        {% if item._bev.stderr %}
+                                        <div class="submission-card-title mt-05">Stderr</div>
+                                        <pre class="submission-code-block">{{ item._bev.stderr[:500] }}</pre>
+                                        {% endif %}
+                                        {% if item._bev.stdout %}
+                                        <div class="submission-card-title mt-05">Stdout</div>
+                                        <pre class="submission-code-block">{{ item._bev.stdout[:500] }}</pre>
+                                        {% endif %}
+                                    </article>
+                                    {% endif %}
+
+                                    {% if item.requirement and item.requirement.evidence %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">Requirement evidence</div>
+                                        {{ render_mapping(item.requirement.evidence, ('snippet', 'snippets')) }}
+                                    </article>
+                                    {% endif %}
+
+                                    {% if item.requirement and item.requirement.contributing_paths %}
+                                    <article class="submission-evidence-block">
+                                        <div class="submission-card-title">Contributing paths</div>
+                                        <ul class="submission-inline-list">{% for path in item.requirement.contributing_paths %}<li>{{ path|clean_path }}</li>{% endfor %}</ul>
+                                    </article>
+                                    {% endif %}
+                                </div>
+
+                                <div class="submission-issue-list">
+                                    {% if item.raw_findings %}
+                                        {% for finding in item.raw_findings %}
+                                        {{ render_raw_finding_detail(finding) }}
+                                        {% endfor %}
+                                    {% elif item.kind != 'behavioural' %}
+                                    <div class="submission-empty">No additional finding-level evidence was attached to this row.</div>
+                                    {% endif %}
+                                </div>
+                            </div>
+                            {% endif %}
+                        </div>
+                    </details>
+                    {% endfor %}
+                </div>
+                <div class="submission-empty hidden" data-evidence-empty>No evidence rows match the current search and filters.</div>
+                {% else %}
+                <div class="submission-empty">No evidence rows are available for this result.</div>
+                {% endif %}
+            </section>
+        </section>
+        <section id="submission-debug-panel" role="tabpanel" aria-labelledby="submission-tab-debug" hidden>
+            <details class="card disclosure-card" open>
+                <summary>
+                    <div class="section-copy">
+                        <h2 class="card-title">Skipped checks</h2>
+                    </div>
+                </summary>
+                <div class="disclosure-body">
+                    {% if detail.debug.skipped_requirements %}
+                    <div class="submission-issue-list">
+                        {% for item in detail.debug.skipped_requirements %}
+                        <article class="submission-issue-card is-warning">
+                            <div class="submission-card-head">
+                                <div>
+                                    <h3 class="submission-card-title">{{ item.title }}</h3>
+                                    <div class="submission-secondary-id">{{ item.secondary_id }}</div>
+                                </div>
+                                <div class="page-status-row">
+                                    <span class="badge badge-info">{{ item.component_label }}</span>
+                                    <span class="badge badge-secondary">{{ item.stage_label }}</span>
+                                    <span class="badge badge-secondary">Skipped</span>
+                                </div>
+                            </div>
+                            <p class="submission-detail-note">{{ item.detail|default('No skipped-check reason was recorded.', true) }}</p>
+                        </article>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <div class="submission-empty">No skipped requirement rows were recorded for this result.</div>
+                    {% endif %}
+                </div>
+            </details>
+
+            <details class="card disclosure-card" open>
+                <summary>
+                    <div class="section-copy">
+                        <h2 class="card-title">System details</h2>
+                    </div>
+                </summary>
+                <div class="disclosure-body">
+                    <div class="submission-system-sections">
+                        <article class="submission-context-card">
+                            <div class="submission-card-title">Environment state</div>
+                            {{ render_environment_state(detail.debug.environment) }}
+                        </article>
+
+                        <article class="submission-context-card">
+                            <div class="submission-card-title">Runtime evidence</div>
+                            {% if detail.debug.behavioural_evidence %}
+                            <div class="submission-system-list">
+                                {% for item in detail.debug.behavioural_evidence %}
+                                {{ render_system_check_item(item, 'Runtime') }}
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div class="submission-empty">No runtime evidence was recorded.</div>
+                            {% endif %}
+                        </article>
+
+                        <article class="submission-context-card">
+                            <div class="submission-card-title">Browser evidence</div>
+                            {% if detail.debug.browser_evidence %}
+                            <div class="submission-system-list">
+                                {% for item in detail.debug.browser_evidence %}
+                                {{ render_system_check_item(item, 'Browser') }}
+                                {% endfor %}
+                            </div>
+                            {% else %}
+                            <div class="submission-empty">No browser evidence was recorded.</div>
+                            {% endif %}
+                        </article>
+
+                        {% if detail.debug.diagnostics %}
+                        <article class="submission-context-card">
+                            <div class="submission-card-title">System messages</div>
+                            <div class="submission-system-list">
+                                {% for finding in detail.debug.diagnostics %}
+                                <article class="submission-system-item {{ system_item_class(finding.status) }}">
+                                    <div class="submission-card-head">
+                                        <div>
+                                            <h4 class="submission-card-title">{{ finding.title }}</h4>
+                                            <div class="submission-secondary-id">{{ finding.id }}</div>
+                                        </div>
+                                        <div class="page-status-row">
+                                            {% if finding.stage %}<span class="badge badge-secondary">{{ finding.stage_label }}</span>{% endif %}
+                                            <span class="badge {{ status_badge_class(finding.status) }}">{{ finding.badge_label|default(finding.status) }}</span>
+                                        </div>
+                                    </div>
+                                    <p class="submission-system-note">{{ finding.message }}</p>
+                                </article>
+                                {% endfor %}
+                            </div>
+                        </article>
+                        {% endif %}
+                    </div>
+
+                    {% if detail.debug.llm_feedback %}
+                    <article class="submission-evidence-block mt-lg">
+                        <div class="submission-card-title">Overall AI feedback</div>
+                        <p class="submission-detail-note">{{ detail.debug.llm_feedback }}</p>
+                    </article>
+                    {% endif %}
+                </div>
+            </details>
+
+            {% if threat_file_contents %}
+            <details class="card disclosure-card">
+                <summary>
+                    <div class="section-copy">
+                        <h2 class="card-title">Threat file excerpts</h2>
+                    </div>
+                </summary>
+                <div class="disclosure-body">
+                    <div class="submission-issue-list">
+                        {% for filepath, filedata in threat_file_contents.items() %}
+                        <details class="submission-file">
+                            <summary>
+                                <strong>{{ filepath }}</strong>
+                                <span class="badge badge-danger">{{ filedata.threat_lines|length }} threat line{{ '' if filedata.threat_lines|length == 1 else 's' }}</span>
+                            </summary>
+                            <div class="submission-file-scroll">
+                                <table class="submission-file-table">
+                                    <tbody>
+                                        {% if filedata.lines %}
+                                            {% for line in filedata.lines %}
+                                            {% set lineno = loop.index %}
+                                            {% set is_threat = lineno in filedata.threat_lines %}
+                                            <tr class="{% if is_threat %}submission-file-row--threat{% endif %}">
+                                                <td class="submission-file-line">{{ lineno }}</td>
+                                                <td>{{ line|e }}</td>
+                                            </tr>
+                                            {% endfor %}
+                                        {% else %}
+                                        <tr><td class="submission-file-line">-</td><td>(empty file)</td></tr>
+                                        {% endif %}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </details>
+                        {% endfor %}
+                    </div>
+                </div>
+            </details>
+            {% endif %}
+
+        </section>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('static', filename='js/pages/run-detail.js') }}" defer></script>
+{% endblock %}
+

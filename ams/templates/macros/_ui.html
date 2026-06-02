@@ -1,0 +1,48 @@
+{#
+  AMS UI Macros
+  Shared badge, score, and dropdown patterns used across multiple templates.
+  Imported via: {% from "macros/_ui.html" import ... %}
+#}
+
+{% macro status_badge(label, tone) %}
+<span class="badge
+  {%- if tone == 'success' %} badge-success
+  {%- elif tone == 'warning' %} badge-warning
+  {%- elif tone == 'danger' %} badge-danger
+  {%- elif tone == 'info' %} badge-info
+  {%- elif tone == 'pending' %} badge-pending
+  {%- elif tone == 'released' %} badge-released
+  {%- elif tone == 'withheld' %} badge-withheld
+  {%- elif tone == 'primary' %} badge-primary
+  {%- else %} badge-secondary
+  {%- endif %}">{{ label }}</span>
+{% endmacro %}
+
+{% macro section_heading(title, badge=none, badge_tone='secondary', subtitle=none) %}
+<div class="section-heading-row">
+    <div class="section-copy">
+        <h2 class="card-title">{{ title }}</h2>
+        {%- if subtitle %}<p class="section-note">{{ subtitle }}</p>{% endif %}
+    </div>
+    {%- if badge is not none %}<span class="badge badge-{{ badge_tone }}">{{ badge }}</span>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro empty_state(title, text, action_url=none, action_label=none) %}
+<div class="empty-state">
+    <p class="empty-state-title">{{ title }}</p>
+    <p class="empty-state-text">{{ text }}</p>
+    {%- if action_url %}<a href="{{ action_url }}" class="btn btn-primary">{{ action_label }}</a>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro role_badge(role) %}
+{% set normalized_role = (role or '')|lower %}
+<span class="role-badge
+  {%- if normalized_role == 'admin' %} role-badge--admin
+  {%- elif normalized_role == 'teacher' %} role-badge--teacher
+  {%- else %} role-badge--student
+  {%- endif %}">{{ role|capitalize }}</span>
+{% endmacro %}
+
+

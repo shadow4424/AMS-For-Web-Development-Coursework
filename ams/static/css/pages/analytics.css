@@ -1,0 +1,5 @@
+/* AMS Analytics Page Styles -- aggregated from sub-modules */
+@import "analytics-layout.css";
+@import "analytics-tables.css";
+@import "analytics-charts.css";
+@import "analytics-student.css";
